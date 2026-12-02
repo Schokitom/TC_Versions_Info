@@ -1,15 +1,17 @@
 /* ==========================================================================
- * S+L Explorer · PDF-Vergleich (pdf-vergleich-v1.js)
+ * S+L Explorer · PDF-Vergleich (pdf-vergleich-v2.js)
  * --------------------------------------------------------------------------
  * Eigenständiges Modul – hängt sich selbst in die index.html ein:
  *   · Vergleichs-Button in Dateitabelle + Versions-Modal (nur PDFs)
  *   · "Vergleich starten ▶" in der Toolbar
  *   · Vollbild-Overlay: Überlagerung / Schieberegler / Nebeneinander
  *   · Änderungsbericht auf Basis einer Pixel-Differenz (20×20-Raster)
- * Einbinden: <script src="pdf-vergleich-v1.js"></script> nach den anderen Modulen.
+ * Einbinden: <script src="pdf-vergleich-v2.js"></script> nach den anderen Modulen.
  * Nutzt aus der index.html: allFiles, searchResultFiles, accessToken,
  *   DL_PROXY_URL, DL_TC_BASE, #tableBody, #modalBody, .toolbar
  * PDF.js wird bei Bedarf von cdnjs nachgeladen, falls nicht vorhanden.
+ * v2: Versionen über mehrere Download-Wege mit Größenprüfung; scharfe Darstellung
+ *     (sichtbarer Ausschnitt wird bei Zoom/Scroll vektoriell neu gerendert).
  * ========================================================================== */
 
 // ---------- State ----------
@@ -23,7 +25,8 @@ const CMP_RENDER_TARGET  = 3200;   // längste Seitenkante in px (Analyse + Anze
 const CMP_GRID           = 20;     // Raster für den Änderungsbericht (20×20 Felder)
 const CMP_BUF_CACHE_MAX  = 8;      // max. gecachte PDFs (ArrayBuffer)
 const CMP_PAGE_CACHE_MAX = 2;      // max. gerenderte Seitenpaare im Speicher
-const CMP_MAX_ZOOM       = 3;      // max. 3 Bildschirm-px pro Render-px
+const CMP_MAX_ZOOM       = 8;      // max. Zoom (Ausschnitt wird scharf nachgerendert)
+const CMP_SHARP_DELAY    = 120;    // ms Ruhe nach Zoom/Scroll, bevor scharf nachgerendert wird
 const CMP_TINT_A    = [37, 99, 235];        // Blau für Datei A
 const CMP_DIFF_RGBA = [235, 20, 45, 230];   // Rot für Differenzpixel
 const CMP_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M4 3h9l3 3v11H4z"/><path d="M8 7h9l3 3v11H8z"/></svg>';
@@ -45,10 +48,11 @@ function cmpFmt(n) { return Number(n).toLocaleString('de-DE'); }
 // dlId = ID, mit der auch downloadFile() über den Proxy lädt (f.id = versionId in der TC-API)
 function cmpItemFromFile(f) {
   const id = f.id || f.versionId || f.identifier;
-  return { key: 'v:' + id, dlId: id, name: f.name, path: f._path || '', label: f.name };
+  return { key: 'v:' + id, dlId: id, ver: false, name: f.name, path: f._path || '', label: f.name };
 }
 function cmpItemFromVersion(f, vId, vNo) {
-  return { key: 'v:' + vId, dlId: vId, name: f.name, path: f._path || '',
+  const latest = f.id || f.versionId;
+  return { key: 'v:' + vId, dlId: vId, ver: vId !== latest, name: f.name, path: f._path || '',
            label: vNo ? `${f.name} (${vNo})` : f.name };
 }
 function cmpRole(key) { return compareA?.key === key ? 'A' : compareB?.key === key ? 'B' : ''; }
@@ -117,13 +121,6 @@ function cmpToast(msg, kind = 'info') {
 }
 
 // ---------- Laden ----------
-// Gleicher Weg wie fetchFileBlobViaProxy() in der index.html, aber mit Fortschritt
-function cmpDownloadUrlEndpoint(item) {
-  const proxy = typeof DL_PROXY_URL !== 'undefined' ? DL_PROXY_URL : 'https://slproxy.schoknechtthomas.workers.dev';
-  const base  = typeof DL_TC_BASE  !== 'undefined' ? DL_TC_BASE  : 'https://app21.connect.trimble.com';
-  return `${proxy}/core-fs/${encodeURIComponent(item.dlId)}/downloadurl?base=${base}`;
-}
-
 // PDF.js: vorhandene Instanz nutzen (z. B. aus viewer-*.js), sonst vom CDN nachladen
 const CMP_PDFJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 let cmpPdfJsPromise = null;
@@ -161,34 +158,101 @@ function cmpFetchPdf(item, onProgress) {
     p.then(() => onProgress?.(1), () => {});
     return p;
   }
-  const p = (async () => {
-    const r1 = await fetch(cmpDownloadUrlEndpoint(item), { headers: { Authorization: 'Bearer ' + accessToken } });
-    if (r1.status === 401) throw new Error('Nicht angemeldet / Token abgelaufen (HTTP 401)');
-    if (!r1.ok) throw new Error(`Download-URL nicht abrufbar (HTTP ${r1.status})`);
-    const { url } = await r1.json();
-    if (!url) throw new Error('Proxy lieferte keine Download-URL');
-    const r2 = await fetch(url);
-    if (!r2.ok) throw new Error(`Datei-Download fehlgeschlagen (HTTP ${r2.status})`);
-    const total = +r2.headers.get('content-length') || 0;
-    if (!r2.body || !total) { const b = await r2.arrayBuffer(); onProgress?.(1); return b; }
-    const reader = r2.body.getReader(), chunks = [];
-    let got = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value); got += value.length;
-      onProgress?.(Math.min(got / total, 0.99));
-    }
-    const out = new Uint8Array(got);
-    let o = 0;
-    for (const c of chunks) { out.set(c, o); o += c.length; }
-    onProgress?.(1);
-    return out.buffer;
-  })();
+  const p = cmpDownloadVerified(item, onProgress);
   cmpBufCache.set(item.key, p);
   p.catch(() => cmpBufCache.delete(item.key));
   while (cmpBufCache.size > CMP_BUF_CACHE_MAX) cmpBufCache.delete(cmpBufCache.keys().next().value);
   return p;
+}
+
+// Download-URL über einen Endpunkt holen (Proxy oder TC-API direkt)
+async function cmpGetDownloadUrl(url) {
+  const r = await fetch(url, { headers: { Authorization: 'Bearer ' + accessToken } });
+  if (r.status === 401) throw new Error('Token abgelaufen (HTTP 401)');
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const ct = r.headers.get('content-type') || '';
+  if (!ct.includes('json')) throw new Error('keine JSON-Antwort');
+  const j = await r.json();
+  const u = j.url || j.downloadUrl || j.href;
+  if (!u) throw new Error('keine URL in Antwort');
+  return u;
+}
+
+async function cmpDownloadBytes(url, onProgress) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`Datei-Download HTTP ${r.status}`);
+  const total = +r.headers.get('content-length') || 0;
+  if (!r.body || !total) { const b = await r.arrayBuffer(); onProgress?.(1); return b; }
+  const reader = r.body.getReader(), chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); got += value.length;
+    onProgress?.(Math.min(got / total, 0.99));
+  }
+  const out = new Uint8Array(got);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  onProgress?.(1);
+  return out.buffer;
+}
+
+// Mögliche Wege zu einer bestimmten Version. Der Proxy (core-fs/{id}) liefert für ältere
+// Versionen offenbar die neueste – daher zuerst die TC-API mit persistenter ID + versionId.
+function cmpCandidates(item, pid) {
+  const proxy = typeof DL_PROXY_URL !== 'undefined' ? DL_PROXY_URL : 'https://slproxy.schoknechtthomas.workers.dev';
+  const base  = typeof DL_TC_BASE  !== 'undefined' ? DL_TC_BASE  : 'https://app21.connect.trimble.com';
+  const api   = (typeof tcApiBase !== 'undefined' && tcApiBase) || base + '/tc/api/2.0';
+  const v = encodeURIComponent(item.dlId);
+  const list = [];
+  if (item.ver && pid) {
+    const f = encodeURIComponent(pid);
+    list.push(['TC files/fs + versionId', `${api}/files/fs/${f}/downloadurl?versionId=${v}`]);
+    list.push(['Proxy + versionId',       `${proxy}/core-fs/${f}/downloadurl?base=${base}&versionId=${v}`]);
+    list.push(['TC files + versionId',    `${api}/files/${f}/downloadurl?versionId=${v}`]);
+  }
+  if (item.ver) list.push(['TC files/fs (versionId)', `${api}/files/fs/${v}/downloadurl`]);
+  list.push(['Proxy (Standard)', `${proxy}/core-fs/${v}/downloadurl?base=${base}`]);
+  return list;
+}
+
+let cmpVerWay = null;   // Weg, der zuletzt eine Version korrekt geliefert hat → zuerst probieren
+
+async function cmpDownloadVerified(item, onProgress) {
+  let expected = null, pid = null;
+  if (item.ver && typeof tcGet === 'function') {
+    try {
+      const m = await tcGet(`/files/${encodeURIComponent(item.dlId)}`);
+      expected = +m.size || null;
+      pid = (m.parentType === 'FILE' ? m.parentId : null) || m.fileId || m.entityId || m.persistentId || null;
+    } catch (e) { console.warn('[S+L Vergleich] Metadaten der Version nicht lesbar:', e.message); }
+  }
+  const cands = cmpCandidates(item, pid);
+  if (item.ver && cmpVerWay) cands.sort((a, b) => (b[0] === cmpVerWay) - (a[0] === cmpVerWay));
+  const log = [];
+  let fallback = null;
+  for (const [way, url] of cands) {
+    try {
+      const buf = await cmpDownloadBytes(await cmpGetDownloadUrl(url), onProgress);
+      const ok = !expected || buf.byteLength === expected;
+      log.push({ Weg: way, Bytes: buf.byteLength, Erwartet: expected ?? '–', OK: ok });
+      if (ok) {
+        if (item.ver) { cmpVerWay = way; console.groupCollapsed(`[S+L Vergleich] ${item.label}: geladen über "${way}"`); console.table(log); console.groupEnd(); }
+        return buf;
+      }
+      fallback = fallback || buf;
+    } catch (e) {
+      log.push({ Weg: way, Fehler: e.message });
+    }
+  }
+  console.warn(`[S+L Vergleich] ${item.label}: kein Weg lieferte die erwartete Version (persistente ID: ${pid || '–'})`);
+  console.table(log);
+  if (fallback) {
+    cmpToast(`${item.label}: Version nicht eindeutig geladen – Details in der Konsole (F12)`, 'warn');
+    return fallback;
+  }
+  throw new Error('Download fehlgeschlagen:\n' + log.map(l => `${l.Weg}: ${l.Fehler || l.Bytes + ' Bytes'}`).join('\n'));
 }
 
 function cmpHasPdfMagic(buf) {
@@ -227,7 +291,8 @@ async function cmpOpen(startPage = 1) {
     mode: prev?.mode || 'overlay', zoom: 1, fitZoom: 1, fit: true,
     opacity: prev?.opacity ?? 0.4, thr: prev?.thr ?? 48, tol: prev?.tol ?? 1, minSize: prev?.minSize ?? 0.3,
     showDiff: prev?.showDiff ?? true, split: 0.5, pageCache: new Map(), pending: new Map(),
-    cur: null, regions: [], pageTok: 0
+    cur: null, regions: [], pageTok: 0,
+    sharpTok: 0, sharpTasks: [], sharpRect: {}, sharpCache: null
   };
   $cmp('cmpNameA').textContent = cmp.A.label; $cmp('cmpNameA').title = cmp.A.path;
   $cmp('cmpNameB').textContent = cmp.B.label; $cmp('cmpNameB').title = cmp.B.path;
@@ -273,12 +338,16 @@ async function cmpCheckIdentical(A, B) {
     if (!a || !b || a.byteLength !== b.byteLength) return;
     const x = new Uint8Array(a), y = new Uint8Array(b);
     for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return;
-    cmpToast('A und B sind byte-identisch – keine Unterschiede', 'warn');
+    cmpToast(A.ver || B.ver
+      ? 'A und B sind identisch – die ältere Version konnte nicht geladen werden (Details: F12-Konsole)'
+      : 'A und B sind byte-identisch – keine Unterschiede', 'warn');
   } catch (_) {}
 }
 
 function cmpDispose() {
   if (!cmp) return;
+  cmpSharpCancel();
+  cmpSharpHide();
   cmpDestroyDoc(cmp.docA);
   cmpDestroyDoc(cmp.docB);
   cmp.pageCache.forEach(cmpFreePair);
@@ -381,7 +450,7 @@ function cmpGetPair(n) {
     const W = Math.ceil(wPt * scale), H = Math.ceil(hPt * scale);
     const [cA, cB] = await Promise.all([cmpRenderPage(pA, scale, W, H), cmpRenderPage(pB, scale, W, H)]);
     const e = {
-      n, W, H, scale, cA, cB, lumA: cmpLuma(cA), lumB: cmpLuma(cB), minCache: {},
+      n, W, H, scale, cA, cB, pA, pB, lumA: cmpLuma(cA), lumB: cmpLuma(cB), minCache: {},
       missingA: !pA, missingB: !pB,
       sizeDiffers: !!(vA && vB && (Math.abs(vA.width - vB.width) > 2 || Math.abs(vA.height - vB.height) > 2)),
       tintA: null, diffCanvas: null, stats: null, analyzedKey: ''
@@ -477,7 +546,7 @@ function cmpMin(e, which, r) {
 }
 
 // Differenz: "neu" = in B dunkler als alles in A im Umkreis tol, "entfernt" umgekehrt
-function cmpDiffStats(lumA, lumB, minA, minB, W, H, thr, G, img) {
+function cmpDiffStats(lumA, lumB, minA, minB, W, H, thr, G, img, mask) {
   const add = new Uint32Array(G * G), rem = new Uint32Array(G * G);
   const gx = new Uint16Array(W);
   for (let x = 0; x < W; x++) gx[x] = Math.min(G - 1, Math.floor(x * G / W));
@@ -487,12 +556,26 @@ function cmpDiffStats(lumA, lumB, minA, minB, W, H, thr, G, img) {
     const rowG = Math.min(G - 1, Math.floor(y * G / H)) * G;
     for (let x = 0; x < W; x++, j++) {
       let hit = false;
-      if (minA[j] - lumB[j] > thr)      { add[rowG + gx[x]]++; hit = true; }
-      else if (minB[j] - lumA[j] > thr) { rem[rowG + gx[x]]++; hit = true; }
+      if (minA[j] - lumB[j] > thr)      { add[rowG + gx[x]]++; hit = true; if (mask) mask[j] = 1; }
+      else if (minB[j] - lumA[j] > thr) { rem[rowG + gx[x]]++; hit = true; if (mask) mask[j] = 2; }
       if (hit && d) { const i = j << 2; d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = a; }
     }
   }
   return { add, rem, G, cellPx: (W / G) * (H / G) };
+}
+
+// Bitmaske um 1 px erweitern (OR über 3×3)
+function cmpDilate(m, W, H) {
+  const t = new Uint8Array(m.length), o = new Uint8Array(m.length);
+  for (let y = 0; y < H; y++) {
+    const r = y * W;
+    for (let x = 0; x < W; x++) t[r + x] = m[r + x] | (x > 0 ? m[r + x - 1] : 0) | (x < W - 1 ? m[r + x + 1] : 0);
+  }
+  for (let y = 0; y < H; y++) {
+    const r = y * W, up = y > 0 ? r - W : r, dn = y < H - 1 ? r + W : r;
+    for (let x = 0; x < W; x++) o[r + x] = t[r + x] | t[up + x] | t[dn + x];
+  }
+  return o;
 }
 
 function cmpAnalyze(e) {
@@ -502,8 +585,10 @@ function cmpAnalyze(e) {
   if (!e.diffCanvas) { e.diffCanvas = document.createElement('canvas'); e.diffCanvas.width = W; e.diffCanvas.height = H; }
   const ctx = e.diffCanvas.getContext('2d');
   const img = ctx.createImageData(W, H);
-  e.stats = cmpDiffStats(e.lumA, e.lumB, cmpMin(e, 'A', cmp.tol), cmpMin(e, 'B', cmp.tol), W, H, cmp.thr, CMP_GRID, img);
+  const mask = new Uint8Array(W * H);
+  e.stats = cmpDiffStats(e.lumA, e.lumB, cmpMin(e, 'A', cmp.tol), cmpMin(e, 'B', cmp.tol), W, H, cmp.thr, CMP_GRID, img, mask);
   ctx.putImageData(img, 0, 0);
+  e.maskD = cmpDilate(mask, W, H);          // für die scharfe Darstellung: Differenz ±1 px
   e.analyzedKey = key;
 }
 
@@ -588,6 +673,7 @@ function cmpPaint() {
     ctx.drawImage(e.tintA, 0, 0);
     ctx.globalAlpha = 1;
     if (cmp.showDiff && e.diffCanvas) ctx.drawImage(e.diffCanvas, 0, 0);
+    cmpSharpRecompose();                       // Deckkraft/Schwellwert: scharfen Ausschnitt neu mischen
   } else if (cmp.mode === 'slider') {
     cmpApplySplit();
   }
@@ -601,6 +687,11 @@ function cmpApplySplit() {
   const s = cmp.split * 100;
   if (cmp.mode === 'slider') e.cA.style.clipPath = `inset(0 ${100 - s}% 0 0)`;
   $cmp('cmpDivider').style.left = s + '%';
+  const sa = $cmp('cmpSharpSA'), r = cmp.sharpRect?.slider;
+  if (sa && r) {                               // Clip des scharfen Ausschnitts in Stage-Pixeln
+    const splitX = cmp.split * e.W * cmp.zoom;
+    sa.style.clipPath = `inset(0 ${Math.min(r.w, Math.max(0, r.x + r.w - splitX))}px 0 0)`;
+  }
 }
 
 function cmpScrollers() {
@@ -626,6 +717,8 @@ function cmpSetZoom(z, keepCenter = true, fromFit = false) {
     p.scrollTop  = st.offsetTop  + centers[i][1] * cmp.zoom - p.clientHeight / 2;
   });
   $cmp('cmpZoomInfo').textContent = Math.round(cmp.zoom * e.scale * 100) + ' %';
+  cmpSharpHide();
+  cmpSharpSoon();
 }
 function cmpZoomBy(f) { if (cmp?.cur) cmpSetZoom(cmp.zoom * f); }
 function cmpFit() {
@@ -636,6 +729,132 @@ function cmpFit() {
   cmp.fit = true;
   cmpSetZoom(cmp.fitZoom, false, true);
   cmpScrollers().forEach(s => s.scrollTo(0, 0));
+}
+
+// ---------- Scharfe Darstellung ----------
+// Der Grund-Canvas (Analyseauflösung) wird per CSS skaliert und wirkt pixelig. Deshalb wird
+// nach jedem Zoom/Scroll der sichtbare Ausschnitt in Bildschirmauflösung aus den Vektordaten
+// neu gerendert und darübergelegt – so scharf wie im PDF-Viewer.
+let cmpSharpTimer = 0;
+function cmpSharpSoon(delay = CMP_SHARP_DELAY) {
+  clearTimeout(cmpSharpTimer);
+  cmpSharpTimer = setTimeout(() => { cmpSharpRender().catch(() => {}); }, delay);
+}
+function cmpSharpHide() {
+  document.querySelectorAll('#cmpOverlay .cmp-sharp').forEach(c => { c.style.display = 'none'; });
+  if (cmp) { cmp.sharpCache = null; cmp.sharpRect = {}; }
+}
+function cmpSharpCancel() {
+  if (!cmp) return;
+  cmp.sharpTok++;
+  cmp.sharpTasks.forEach(t => { try { t.cancel(); } catch (_) {} });
+  cmp.sharpTasks = [];
+}
+
+// Sichtbarer Bereich der Stage in Stage-CSS-Pixeln
+function cmpVisRect(p, e) {
+  const st = p.querySelector('.cmp-stage'), z = cmp.zoom;
+  const x0 = Math.max(0, p.scrollLeft - st.offsetLeft), y0 = Math.max(0, p.scrollTop - st.offsetTop);
+  const x1 = Math.min(e.W * z, p.scrollLeft + p.clientWidth - st.offsetLeft);
+  const y1 = Math.min(e.H * z, p.scrollTop + p.clientHeight - st.offsetTop);
+  if (x1 <= x0 || y1 <= y0) return null;
+  return { x: Math.floor(x0), y: Math.floor(y0), w: Math.ceil(x1 - x0), h: Math.ceil(y1 - y0) };
+}
+
+async function cmpRenderRegion(page, e, r, dpr, tok) {
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(r.w * dpr); c.height = Math.ceil(r.h * dpr);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  if (page) {
+    const vp = page.getViewport({ scale: e.scale * cmp.zoom * dpr, offsetX: -r.x * dpr, offsetY: -r.y * dpr });
+    const task = page.render({ canvasContext: ctx, viewport: vp });
+    cmp.sharpTasks.push(task);
+    await task.promise;
+  }
+  if (!cmp || tok !== cmp.sharpTok) throw new Error('veraltet');
+  return c;
+}
+
+function cmpPlace(canvas, r, src) {
+  canvas.width = src.width; canvas.height = src.height;
+  canvas.getContext('2d').drawImage(src, 0, 0);
+  Object.assign(canvas.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px', display: 'block' });
+}
+
+async function cmpSharpRender() {
+  const e = cmp?.cur;
+  if (!e || !e.pA && !e.pB) return;
+  cmpSharpCancel();
+  const tok = cmp.sharpTok, dpr = Math.min(3, window.devicePixelRatio || 1), mode = cmp.mode;
+  if (mode === 'side') {
+    const rA = cmpVisRect($cmp('cmpSideA'), e), rB = cmpVisRect($cmp('cmpSideB'), e);
+    const [cA, cB] = await Promise.all([rA && cmpRenderRegion(e.pA, e, rA, dpr, tok), rB && cmpRenderRegion(e.pB, e, rB, dpr, tok)]);
+    if (cA) cmpPlace($cmp('cmpSharpA'), rA, cA);
+    if (cB) cmpPlace($cmp('cmpSharpB'), rB, cB);
+    return;
+  }
+  const r = cmpVisRect($cmp(mode === 'slider' ? 'cmpPane_slider' : 'cmpPane_overlay'), e);
+  if (!r) return;
+  const [cA, cB] = await Promise.all([cmpRenderRegion(e.pA, e, r, dpr, tok), cmpRenderRegion(e.pB, e, r, dpr, tok)]);
+  if (mode === 'slider') {
+    cmp.sharpRect.slider = r;
+    cmpPlace($cmp('cmpSharpSB'), r, cB);
+    cmpPlace($cmp('cmpSharpSA'), r, cA);
+    cmpApplySplit();
+  } else {
+    cmp.sharpCache = { e, r, dpr, zoom: cmp.zoom, cA, cB };
+    cmpSharpRecompose();
+  }
+}
+
+// Überlagerung im scharfen Ausschnitt: B normal, A blau mit Deckkraft, Differenz rot auf den echten Linien
+function cmpSharpRecompose() {
+  const sc = cmp?.sharpCache;
+  if (!sc || sc.e !== cmp.cur || sc.zoom !== cmp.zoom || cmp.mode !== 'overlay') return;
+  const { e, r, dpr, cA, cB } = sc, w = cB.width, h = cB.height;
+  const out = cB.getContext('2d').getImageData(0, 0, w, h), b = out.data;
+  const src = new Uint8ClampedArray(b);                       // Original B unverändert halten
+  const a = cA.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+  const op = cmp.opacity, [tr, tg, tb] = CMP_TINT_A, [rr, rg, rb, ra] = CMP_DIFF_RGBA, rf = ra / 255;
+  const mask = cmp.showDiff ? e.maskD : null;
+  const k = 1 / (cmp.zoom * dpr);                             // Geräte-px → Analyse-px
+  const col = new Int32Array(w);
+  for (let x = 0; x < w; x++) col[x] = Math.min(e.W - 1, Math.floor((r.x * dpr + x + 0.5) * k));
+  for (let y = 0; y < h; y++) {
+    const row = Math.min(e.H - 1, Math.floor((r.y * dpr + y + 0.5) * k)) * e.W;
+    for (let x = 0, i = y * w * 4; x < w; x++, i += 4) {
+      let R = src[i], G = src[i + 1], B = src[i + 2];
+      const la = (a[i] * 77 + a[i + 1] * 150 + a[i + 2] * 29) >> 8;
+      const ink = (255 - la) / 255 * op;
+      if (ink > 0.01) { R += (tr - R) * ink; G += (tg - G) * ink; B += (tb - B) * ink; }
+      if (mask) {
+        const m = mask[row + col[x]];
+        if (m) {
+          const lb = (src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29) >> 8;
+          if (((m & 1) && lb < 200) || ((m & 2) && la < 200)) { R += (rr - R) * rf; G += (rg - G) * rf; B += (rb - B) * rf; }
+        }
+      }
+      b[i] = R; b[i + 1] = G; b[i + 2] = B; b[i + 3] = 255;
+    }
+  }
+  const c = $cmp('cmpSharpO');
+  c.width = w; c.height = h;
+  c.getContext('2d').putImageData(out, 0, 0);
+  Object.assign(c.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px', display: 'block' });
+}
+
+// A oder B im eingebauten PDF-Viewer des Browsers öffnen (neuer Tab)
+async function cmpOpenNative(role) {
+  const item = role === 'A' ? cmp?.A : cmp?.B;
+  const p = item && cmpBufCache.get(item.key);
+  if (!p) return;
+  const win = window.open('', '_blank');                      // sofort öffnen (Popup-Blocker)
+  try {
+    const url = URL.createObjectURL(new Blob([await p], { type: 'application/pdf' }));
+    if (win) win.location.href = url; else window.open(url, '_blank');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (err) { win?.close(); cmpToast('PDF konnte nicht geöffnet werden', 'err'); }
 }
 
 // ---------- Bericht ----------
@@ -764,6 +983,8 @@ function cmpInitOnce() {
   };
   a.addEventListener('scroll', sync(a, b));
   b.addEventListener('scroll', sync(b, a));
+  ['cmpPane_overlay', 'cmpPane_slider', 'cmpSideA', 'cmpSideB'].forEach(id =>
+    $cmp(id).addEventListener('scroll', () => cmpSharpSoon(), { passive: true }));
 
   window.addEventListener('resize', () => { if (cmp?.cur && cmp.fit) cmpFit(); });
 
@@ -861,6 +1082,7 @@ body.cmp-noscroll{overflow:hidden}
 .cmp-sidecol{position:absolute;inset:0;overflow:auto}
 .cmp-stage{position:relative;margin:16px auto;background:#fff;box-shadow:0 2px 12px rgba(0,0,0,.4)}
 .cmp-layer{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
+.cmp-sharp{position:absolute;left:0;top:0;display:none;pointer-events:none}
 #cmpRegLayer{position:absolute;inset:0;pointer-events:none}
 .cmp-corner{position:absolute;top:8px;z-index:6;pointer-events:none}
 .cmp-corner.l,.cmp-sidewrap .cmp-corner{left:10px}.cmp-corner.r{right:24px}
@@ -937,6 +1159,8 @@ const CMP_OVERLAY_HTML = `<!-- ===================== S+L Explorer · PDF-Verglei
         <span class="cmp-tag a">A</span><span class="cmp-name" id="cmpNameA"></span>
         <button type="button" class="cmp-swap" onclick="cmpSwap()" title="A und B tauschen">⇄</button>
         <span class="cmp-tag b">B</span><span class="cmp-name" id="cmpNameB"></span>
+        <button type="button" class="cmp-swap" onclick="cmpOpenNative('A')" title="A im PDF-Viewer des Browsers öffnen">A ↗</button>
+        <button type="button" class="cmp-swap" onclick="cmpOpenNative('B')" title="B im PDF-Viewer des Browsers öffnen">B ↗</button>
       </div>
       <div class="cmp-tabs" role="tablist">
         <button type="button" class="cmp-tab" data-mode="overlay" onclick="cmpSetMode('overlay')" title="Taste 1">Überlagerung</button>
@@ -970,12 +1194,14 @@ const CMP_OVERLAY_HTML = `<!-- ===================== S+L Explorer · PDF-Verglei
         <div class="cmp-pane" id="cmpPane_overlay">
           <div class="cmp-stage">
             <canvas id="cmpCanvasOverlay" class="cmp-layer"></canvas>
+            <canvas id="cmpSharpO" class="cmp-sharp"></canvas>
             <div id="cmpRegLayer"></div>
             <div class="cmp-hl" hidden></div>
           </div>
         </div>
         <div class="cmp-pane" id="cmpPane_slider">
           <div class="cmp-stage" id="cmpSliderStage">
+            <canvas id="cmpSharpSB" class="cmp-sharp"></canvas><canvas id="cmpSharpSA" class="cmp-sharp"></canvas>
             <div class="cmp-divider" id="cmpDivider"><span></span></div>
             <div class="cmp-hl" hidden></div>
           </div>
@@ -983,11 +1209,11 @@ const CMP_OVERLAY_HTML = `<!-- ===================== S+L Explorer · PDF-Verglei
         <div class="cmp-pane cmp-pane-side" id="cmpPane_side">
           <div class="cmp-sidewrap">
             <span class="cmp-corner"><span class="cmp-tag a">A</span></span>
-            <div class="cmp-sidecol" id="cmpSideA"><div class="cmp-stage" id="cmpSideStageA"><div class="cmp-hl" hidden></div></div></div>
+            <div class="cmp-sidecol" id="cmpSideA"><div class="cmp-stage" id="cmpSideStageA"><canvas id="cmpSharpA" class="cmp-sharp"></canvas><div class="cmp-hl" hidden></div></div></div>
           </div>
           <div class="cmp-sidewrap">
             <span class="cmp-corner"><span class="cmp-tag b">B</span></span>
-            <div class="cmp-sidecol" id="cmpSideB"><div class="cmp-stage" id="cmpSideStageB"><div class="cmp-hl" hidden></div></div></div>
+            <div class="cmp-sidecol" id="cmpSideB"><div class="cmp-stage" id="cmpSideStageB"><canvas id="cmpSharpB" class="cmp-sharp"></canvas><div class="cmp-hl" hidden></div></div></div>
           </div>
         </div>
         <span class="cmp-corner l" data-modes="slider"><span class="cmp-tag a">A</span></span>
