@@ -2946,10 +2946,10 @@ async function openVersionModal(idx, fileName) {
       return db - da;
     });
 
-    console.log('[S+L Explorer] Versionen geladen:', versions.length,
-      '| Felder V0:', Object.keys(versions[0] || {}),
-      '| versionId[0]:', versions[0]?.versionId,
-      '| id[0]:', versions[0]?.id);
+    console.log('[S+L Explorer] Versionen geladen:', versions.length);
+    versions.forEach((v, i) => {
+      console.log(`[S+L Explorer] Version[${i}]:`, JSON.stringify(v).substring(0, 500));
+    });
     const rows = versions.map((v, i) => {
       const vId        = v.versionId || v.id;
       const versionNum = v.revision || (versions.length - i);
@@ -3379,7 +3379,7 @@ async function openFolderInTrimble(folderId, pathArr) {
       || projectInfo?.rootFolderId
       || projectInfo?.root?.id
       || null;
-    console.log('[S+L Explorer] v93 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
+    console.log('[S+L Explorer] v94 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
 
     // Request access token
     setLoadingMsg('Anfrage für Zugriffstoken…');
