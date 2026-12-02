@@ -1767,12 +1767,8 @@ const DL_TC_BASE   = 'https://app21.connect.trimble.com';
  *               wird der Versions-Endpunkt /core-fs/{persistentId}/versions/{versionId}/downloadurl
  *               verwendet, der die exakte Version adressiert. */
 async function fetchFileBlobViaProxy(versionId, token, persistentId) {
-  // Immer den Versions-Endpunkt verwenden wenn persistentId bekannt —
-  // /core-fs/{persistentId}/versions/{versionId}/downloadurl adressiert die exakte Version.
-  // Trimble's /core-fs/{id}/downloadurl liefert bei persistenter fileId immer die neueste Version.
-  const path = persistentId
-    ? `/core-fs/${persistentId}/versions/${versionId}/downloadurl`
-    : `/core-fs/${versionId}/downloadurl`;
+  // Direkter Pfad — der Worker unterstützt nur /core-fs/{id}/downloadurl
+  const path = `/core-fs/${versionId}/downloadurl`;
   console.log('[S+L Explorer] fetchFileBlobViaProxy → path:', path);
   const res = await fetch(`${DL_PROXY_URL}${path}?base=${DL_TC_BASE}`, {
     headers: { Authorization: `Bearer ${token}` }
@@ -3399,7 +3395,7 @@ async function openFolderInTrimble(folderId, pathArr) {
       || projectInfo?.rootFolderId
       || projectInfo?.root?.id
       || null;
-    console.log('[S+L Explorer] v98 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
+    console.log('[S+L Explorer] v99 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
 
     // Request access token
     setLoadingMsg('Anfrage für Zugriffstoken…');
