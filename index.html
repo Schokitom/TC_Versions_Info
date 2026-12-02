@@ -1785,7 +1785,9 @@ function triggerBlobDownload(blob, filename) {
 async function downloadFile(idx, explicitVersionId, explicitFileName) {
   const f = allFiles[idx];
   if (!f) return;
-  const fileId = explicitVersionId || getFileId(f);
+  // Wichtig: versionId bevorzugen (wie openFile) — persistente fileId liefert
+  // beim Proxy immer die aktuellste Version statt der gewünschten Version.
+  const fileId = explicitVersionId || f.versionId || f.id;
   if (!fileId) { alert('Keine Datei-ID für Download verfügbar.'); return; }
   const fileName = explicitFileName || f.name || 'download';
 
@@ -3367,7 +3369,7 @@ async function openFolderInTrimble(folderId, pathArr) {
       || projectInfo?.rootFolderId
       || projectInfo?.root?.id
       || null;
-    console.log('[S+L Explorer] v91 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
+    console.log('[S+L Explorer] v92 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
 
     // Request access token
     setLoadingMsg('Anfrage für Zugriffstoken…');
