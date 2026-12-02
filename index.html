@@ -1761,16 +1761,25 @@ const DL_PROXY_URL = 'https://slproxy.schoknechtthomas.workers.dev';
 const DL_TC_BASE   = 'https://app21.connect.trimble.com';
 
 /** Holt eine Datei über den Proxy-Worker und gibt sie als Blob zurück.
- *  fileId: die versionsspezifische ID — bei Trimble immer die versionId verwenden. */
-async function fetchFileBlobViaProxy(fileId, token) {
-  const path = `/core-fs/${fileId}/downloadurl`;
+ *  versionId:   die versionsspezifische ID dieser Version
+ *  token:       Bearer-Token
+ *  persistentId: (optional) die persistente fileId — wenn angegeben UND verschieden von versionId,
+ *               wird der Versions-Endpunkt /core-fs/{persistentId}/versions/{versionId}/downloadurl
+ *               verwendet, der die exakte Version adressiert. */
+async function fetchFileBlobViaProxy(versionId, token, persistentId) {
+  // Immer den Versions-Endpunkt verwenden wenn persistentId bekannt —
+  // /core-fs/{persistentId}/versions/{versionId}/downloadurl adressiert die exakte Version.
+  // Trimble's /core-fs/{id}/downloadurl liefert bei persistenter fileId immer die neueste Version.
+  const path = persistentId
+    ? `/core-fs/${persistentId}/versions/${versionId}/downloadurl`
+    : `/core-fs/${versionId}/downloadurl`;
   console.log('[S+L Explorer] fetchFileBlobViaProxy → path:', path);
   const res = await fetch(`${DL_PROXY_URL}${path}?base=${DL_TC_BASE}`, {
     headers: { Authorization: `Bearer ${token}` }
   });
   if (!res.ok) throw new Error(`Proxy HTTP ${res.status}`);
   const data = await res.json();
-  console.log('[S+L Explorer] fetchFileBlobViaProxy → downloadurl response:', JSON.stringify(data).substring(0, 300));
+  console.log('[S+L Explorer] fetchFileBlobViaProxy → response:', JSON.stringify(data).substring(0, 300));
   if (!data.url) throw new Error('Keine Download-URL erhalten');
   const fileRes = await fetch(data.url);
   if (!fileRes.ok) throw new Error(`Download HTTP ${fileRes.status}`);
@@ -1792,18 +1801,19 @@ async function downloadFile(idx, explicitVersionId, explicitFileName) {
   // Trimble verwendet versionId als ID im Viewer — daher immer versionId bevorzugen.
   // Die "persistente fileId" (f.id) ist bei V1 identisch mit der versionId,
   // bei neueren Versionen (V2+) ist f.versionId die versionsspezifische ID.
-  const fileId = explicitVersionId || f.versionId || f.id;
-  if (!fileId) { alert('Keine Datei-ID für Download verfügbar.'); return; }
+  const versionId   = explicitVersionId || f.versionId || f.id;
+  const persistentId = f.id || null;
+  if (!versionId) { alert('Keine Datei-ID für Download verfügbar.'); return; }
   const fileName = explicitFileName || f.name || 'download';
   console.log('[S+L Explorer] downloadFile → idx:', idx,
     '| explicitVersionId:', explicitVersionId,
     '| f.versionId:', f.versionId,
-    '| f.id:', f.id,
-    '| → fileId used:', fileId,
+    '| f.id (persistentId):', f.id,
+    '| → versionId:', versionId,
     '| fileName:', fileName);
 
   try {
-    const blob = await fetchFileBlobViaProxy(fileId, accessToken);
+    const blob = await fetchFileBlobViaProxy(versionId, accessToken, persistentId);
     triggerBlobDownload(blob, fileName);
   } catch (err) {
     console.error('[S+L Explorer] Download-Fehler:', err);
@@ -2817,7 +2827,7 @@ async function openFileById(fileId, fileName) {
 
 async function downloadFileById(fileId, fileName) {
   try {
-    const blob = await fetchFileBlobViaProxy(fileId, accessToken);
+    const blob = await fetchFileBlobViaProxy(fileId, accessToken, null);
     triggerBlobDownload(blob, fileName || 'download');
   } catch (err) {
     console.error('[S+L Explorer] Download-Fehler:', err);
@@ -2953,7 +2963,12 @@ async function openVersionModal(idx, fileName) {
 
     console.log('[S+L Explorer] Versionen geladen:', versions.length);
     versions.forEach((v, i) => {
-      console.log(`[S+L Explorer] Version[${i}]:`, JSON.stringify(v).substring(0, 500));
+      // Alle Felder vollständig loggen — insbesondere downloadUrl, url, links etc.
+      console.log(`[S+L Explorer] Version[${i}] Felder:`, Object.keys(v));
+      console.log(`[S+L Explorer] Version[${i}] download/url Felder:`,
+        'downloadUrl:', v.downloadUrl,
+        'url:', v.url,
+        'links:', JSON.stringify(v.links || v._links || v.href || null));
     });
     const rows = versions.map((v, i) => {
       const vId        = v.versionId || v.id;
@@ -3384,7 +3399,7 @@ async function openFolderInTrimble(folderId, pathArr) {
       || projectInfo?.rootFolderId
       || projectInfo?.root?.id
       || null;
-    console.log('[S+L Explorer] v96 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
+    console.log('[S+L Explorer] v98 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
 
     // Request access token
     setLoadingMsg('Anfrage für Zugriffstoken…');
