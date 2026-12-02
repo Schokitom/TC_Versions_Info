@@ -1790,6 +1790,12 @@ async function downloadFile(idx, explicitVersionId, explicitFileName) {
   const fileId = explicitVersionId || f.versionId || f.id;
   if (!fileId) { alert('Keine Datei-ID für Download verfügbar.'); return; }
   const fileName = explicitFileName || f.name || 'download';
+  console.log('[S+L Explorer] downloadFile → idx:', idx,
+    '| explicitVersionId:', explicitVersionId,
+    '| f.versionId:', f.versionId,
+    '| f.id:', f.id,
+    '| → fileId used:', fileId,
+    '| fileName:', fileName);
 
   try {
     const blob = await fetchFileBlobViaProxy(fileId, accessToken);
@@ -2940,6 +2946,10 @@ async function openVersionModal(idx, fileName) {
       return db - da;
     });
 
+    console.log('[S+L Explorer] Versionen geladen:', versions.length,
+      '| Felder V0:', Object.keys(versions[0] || {}),
+      '| versionId[0]:', versions[0]?.versionId,
+      '| id[0]:', versions[0]?.id);
     const rows = versions.map((v, i) => {
       const vId        = v.versionId || v.id;
       const versionNum = v.revision || (versions.length - i);
@@ -3369,7 +3379,7 @@ async function openFolderInTrimble(folderId, pathArr) {
       || projectInfo?.rootFolderId
       || projectInfo?.root?.id
       || null;
-    console.log('[S+L Explorer] v92 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
+    console.log('[S+L Explorer] v93 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
 
     // Request access token
     setLoadingMsg('Anfrage für Zugriffstoken…');
