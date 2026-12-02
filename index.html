@@ -145,13 +145,29 @@
     /* ── Folder Tree Panel ── */
     .tree-panel {
       width: 200px;
+      min-width: 160px;
+      max-width: 600px;
       flex-shrink: 0;
       border-right: 1px solid var(--border);
       background: var(--surface);
       display: flex;
       flex-direction: column;
       overflow: hidden;
+      position: relative;
     }
+    /* Resize-Handle rechts am Baum-Panel */
+    .tree-resize-handle {
+      position: absolute;
+      top: 0; right: 0;
+      width: 5px;
+      height: 100%;
+      cursor: col-resize;
+      z-index: 10;
+      background: transparent;
+      transition: background .15s;
+    }
+    .tree-resize-handle:hover,
+    .tree-resize-handle.dragging { background: var(--accent); opacity: .5; }
     .tree-header {
       display: flex;
       align-items: center;
@@ -186,8 +202,9 @@
     .tree-body {
       flex: 1;
       overflow-y: auto;
-      overflow-x: hidden;
+      overflow-x: auto;
       padding: 4px 0;
+      min-width: 0;
     }
     .tree-body::-webkit-scrollbar { width: 4px; }
     .tree-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
@@ -246,8 +263,7 @@
     .tree-toggle.open { transform: rotate(90deg); }
     .tree-icon { flex-shrink: 0; opacity: .6; }
     .tree-label {
-      overflow: hidden;
-      text-overflow: ellipsis;
+      white-space: nowrap;
       flex: 1;
       font-family: var(--font-ui);
     }
@@ -1225,6 +1241,7 @@
 
 <!-- Folder Tree Panel -->
 <div class="tree-panel" id="treePanel">
+  <div class="tree-resize-handle" id="treeResizeHandle"></div>
   <div class="tree-header">
     <span class="tree-title">Ordner</span>
     <button class="tree-apply-btn" id="treeApplyBtn" onclick="applyFolderFilter()" title="Ausgewählte Ordner laden">
@@ -1765,15 +1782,16 @@ function triggerBlobDownload(blob, filename) {
   setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 1000);
 }
 
-async function downloadFile(idx, explicitVersionId) {
+async function downloadFile(idx, explicitVersionId, explicitFileName) {
   const f = allFiles[idx];
   if (!f) return;
   const fileId = explicitVersionId || getFileId(f);
   if (!fileId) { alert('Keine Datei-ID für Download verfügbar.'); return; }
+  const fileName = explicitFileName || f.name || 'download';
 
   try {
     const blob = await fetchFileBlobViaProxy(fileId, accessToken);
-    triggerBlobDownload(blob, f.name || 'download');
+    triggerBlobDownload(blob, fileName);
   } catch (err) {
     console.error('[S+L Explorer] Download-Fehler:', err);
     alert('Download fehlgeschlagen: ' + err.message);
@@ -2114,6 +2132,54 @@ async function loadFolderTree(folderId, folderPath, depth = 0) {
   return nodes;
 }
 
+// ─────────────────────────────────────────
+//  Baum-Panel: Auto-Breite + Resize-Handle
+// ─────────────────────────────────────────
+function autoWidenTreePanel() {
+  const panel = document.getElementById('treePanel');
+  const body  = document.getElementById('treeBody');
+  if (!panel || !body) return;
+  // scrollWidth des treeBody = tatsächliche Breite aller Einträge
+  // + Padding des Panels (Header-Breite mitberücksichtigen)
+  const header = panel.querySelector('.tree-header');
+  const needed = Math.max(
+    body.scrollWidth + 2,          // Baum-Inhalt
+    header ? header.scrollWidth : 0 // Header (Titel + Button)
+  );
+  const clamped = Math.min(Math.max(needed, 160), 480); // min 160, max 480
+  panel.style.width = clamped + 'px';
+}
+
+(function initTreeResize() {
+  // Warte auf DOM-Ready
+  document.addEventListener('DOMContentLoaded', () => {
+    const handle = document.getElementById('treeResizeHandle');
+    const panel  = document.getElementById('treePanel');
+    if (!handle || !panel) return;
+
+    let startX, startW;
+    handle.addEventListener('mousedown', e => {
+      e.preventDefault();
+      startX = e.clientX;
+      startW = panel.offsetWidth;
+      handle.classList.add('dragging');
+
+      function onMove(e) {
+        const delta = e.clientX - startX;
+        const newW  = Math.min(Math.max(startW + delta, 160), 600);
+        panel.style.width = newW + 'px';
+      }
+      function onUp() {
+        handle.classList.remove('dragging');
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      }
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+  });
+})();
+
 function renderTreeNode(node, depth = 0) {
   const div = document.createElement('div');
   div.className = 'tree-node';
@@ -2365,6 +2431,7 @@ async function loadFiles() {
     } else {
       topLevelFolders.forEach(node => treeBody.appendChild(renderTreeNode(node, 0)));
     }
+    autoWidenTreePanel();
 
     // Direkt alle laden wenn keine Auswahl
     updateApplyBtn();
@@ -2879,6 +2946,8 @@ async function openVersionModal(idx, fileName) {
         ? `${v.createdBy.firstName} ${v.createdBy.lastName || ''}`.trim()
         : v.createdBy?.email || v.modifiedBy?.email || '–';
       const size       = v.size ? formatSize(v.size) : '–';
+      // Dateiname dieser Version (Trimble liefert ihn manchmal in v.name)
+      const vFileName  = v.name || fileName;
       // V1 zeigt unzuverlässig immer die aktuellste Revision (Trimble-Eigenheit) —
       // sobald es eine V2+ gibt, wird bei V1 daher bewusst "/" angezeigt.
       // versions ist neueste-zuerst sortiert → die älteste Version (V1) ist das letzte Element.
@@ -2898,7 +2967,7 @@ async function openVersionModal(idx, fileName) {
               <svg viewBox="0 0 24 24"><path d="M19 19H5V5h7V3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/></svg>
               Öffnen
             </button>
-            <button class="ver-open-btn" onclick="downloadFile(${idx},'${vId}')" title="Diese Version herunterladen"
+            <button class="ver-open-btn" onclick="downloadFile(${idx},'${vId}','${escHtml(vFileName)}')" title="Diese Version herunterladen"
                     style="border-color:var(--border);color:#2e7d32">
               <svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor"><path d="M5 20h14v-2H5v2zm7-14v8.17l-2.59-2.58L8 13l4 4 4-4-1.41-1.41L13 14.17V6h-1z"/></svg>
               DL
@@ -3298,7 +3367,7 @@ async function openFolderInTrimble(folderId, pathArr) {
       || projectInfo?.rootFolderId
       || projectInfo?.root?.id
       || null;
-    console.log('[S+L Explorer] v89 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
+    console.log('[S+L Explorer] v91 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
 
     // Request access token
     setLoadingMsg('Anfrage für Zugriffstoken…');
@@ -3326,10 +3395,10 @@ async function openFolderInTrimble(folderId, pathArr) {
   }
 })();
 </script>
-    <script src="volltextsuche-v10.js"></script>
-  <script src="viewer-v13.js"></script>
-  <script src="multi-download.js"></script>
-  <script src="session-restore.js"></script>
-  <script src="pdf-vergleich-v1.js"></script>
+<script src="volltextsuche-v10.js"></script>
+<script src="viewer-v13.js"></script>
+<script src="multi-download.js"></script>
+<script src="session-restore.js"></script>
+<script src="pdf-vergleich-v1.js"></script>
 </body>
 </html>
