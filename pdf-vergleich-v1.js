@@ -1,18 +1,20 @@
 /* ==========================================================================
- * S+L Explorer · PDF-Vergleich (pdf-vergleich-v3.js)
+ * S+L Explorer · PDF-Vergleich (pdf-vergleich-v4.js)
  * --------------------------------------------------------------------------
  * Eigenständiges Modul – hängt sich selbst in die index.html ein:
  *   · Vergleichs-Button in Dateitabelle + Versions-Modal (nur PDFs)
  *   · "Vergleich starten ▶" in der Toolbar
  *   · Vollbild-Overlay: Überlagerung / Schieberegler / Nebeneinander
  *   · Änderungsbericht auf Basis einer Pixel-Differenz (20×20-Raster)
- * Einbinden: <script src="pdf-vergleich-v3.js"></script> nach den anderen Modulen.
+ * Einbinden: <script src="pdf-vergleich-v4.js"></script> nach den anderen Modulen.
  * Nutzt aus der index.html: allFiles, searchResultFiles, accessToken,
  *   DL_PROXY_URL, DL_TC_BASE, #tableBody, #modalBody, .toolbar
  * PDF.js wird bei Bedarf von cdnjs nachgeladen, falls nicht vorhanden.
  * v2: Versionen über mehrere Download-Wege mit Größenprüfung; scharfe Darstellung
  *     (sichtbarer Ausschnitt wird bei Zoom/Scroll vektoriell neu gerendert).
  * v3: Versions-Download unabhängig von persistenter ID; Prüfung gegen neueste Version.
+ * v4: IDs korrigiert – f.id = feste Datei-ID, f.versionId = aktuelle Version.
+ *     Ältere Version: TC files/fs/{Datei-ID}/downloadurl?versionId=…
  * ========================================================================== */
 
 // ---------- State ----------
@@ -46,15 +48,19 @@ function cmpDir(p) {   // Ordnerpfad normalisieren (_path evtl. inkl. Dateiname)
 function cmpFmt(n) { return Number(n).toLocaleString('de-DE'); }
 
 // ---------- Auswahl-Items ----------
-// dlId = ID, mit der auch downloadFile() über den Proxy lädt (f.id = versionId in der TC-API)
+// Trimble: f.id = feste Datei-ID (für alle Versionen gleich, = versionId von v1),
+//          f.versionId = aktuelle Version. Download über Proxy mit Datei-ID liefert die aktuelle Version.
 function cmpItemFromFile(f) {
-  const id = f.id || f.versionId || f.identifier;
-  return { key: 'v:' + id, dlId: id, ver: false, fileId: id, latestId: id, name: f.name, path: f._path || '', label: f.name };
+  const fileId = f.id || f.versionId || f.identifier;
+  const cur = f.versionId || fileId;
+  return { key: 'v:' + cur, dlId: fileId, ver: false, fileId, versionId: cur, latestId: cur,
+           name: f.name, path: f._path || '', label: f.name };
 }
 function cmpItemFromVersion(f, vId, vNo) {
-  const latest = f.id || f.versionId;
-  return { key: 'v:' + vId, dlId: vId, ver: vId !== latest, fileId: latest, latestId: latest, name: f.name, path: f._path || '',
-           label: vNo ? `${f.name} (${vNo})` : f.name };
+  const base = cmpItemFromFile(f);
+  const label = vNo ? `${f.name} (${vNo})` : f.name;
+  if (vId === base.latestId) return { ...base, label };          // aktuelle Version = wie Tabelle
+  return { ...base, key: 'v:' + vId, dlId: vId, ver: true, versionId: vId, label };
 }
 function cmpRole(key) { return compareA?.key === key ? 'A' : compareB?.key === key ? 'B' : ''; }
 
@@ -210,20 +216,19 @@ function cmpCandidates(item, fileIds) {
   const proxy = typeof DL_PROXY_URL !== 'undefined' ? DL_PROXY_URL : 'https://slproxy.schoknechtthomas.workers.dev';
   const base  = typeof DL_TC_BASE  !== 'undefined' ? DL_TC_BASE  : 'https://app21.connect.trimble.com';
   const api   = (typeof tcApiBase !== 'undefined' && tcApiBase) || base + '/tc/api/2.0';
-  const v = encodeURIComponent(item.dlId), list = [];
+  const v = encodeURIComponent(item.versionId), list = [];
   if (item.ver) {
+    // Nur files/fs/* hat CORS-Header; files/{id}/download* wird vom Browser blockiert
     fileIds.forEach(([src, id]) => {
       const f = encodeURIComponent(id);
       list.push([`TC files/fs/{${src}}/downloadurl?versionId`, `${api}/files/fs/${f}/downloadurl?versionId=${v}`]);
-      list.push([`TC files/{${src}}/downloadurl?versionId`,    `${api}/files/${f}/downloadurl?versionId=${v}`]);
-      list.push([`TC files/{${src}}/download?versionId`,       `${api}/files/${f}/download?versionId=${v}`]);
       list.push([`Proxy core-fs/{${src}}?versionId`,           `${proxy}/core-fs/${f}/downloadurl?base=${base}&versionId=${v}`]);
     });
-    list.push(['TC files/{versionId}/downloadurl', `${api}/files/${v}/downloadurl`]);
-    list.push(['TC files/{versionId}/download',    `${api}/files/${v}/download`]);
     list.push(['TC files/fs/{versionId}/downloadurl', `${api}/files/fs/${v}/downloadurl`]);
+    list.push(['Proxy core-fs/{versionId}',           `${proxy}/core-fs/${v}/downloadurl?base=${base}`]);
+    return list;
   }
-  list.push(['Proxy (Standard)', `${proxy}/core-fs/${v}/downloadurl?base=${base}`]);
+  list.push(['Proxy (Standard)', `${proxy}/core-fs/${encodeURIComponent(item.dlId)}/downloadurl?base=${base}`]);
   return list;
 }
 
@@ -251,15 +256,15 @@ async function cmpDownloadVerified(item, onProgress) {
   try {
     const d = await cmpTcJson(`/files/${encodeURIComponent(item.fileId)}/versions?limit=500`);
     const list = Array.isArray(d) ? d : (d.versions || d.list || d.items || []);
-    entry = list.find(x => (x.versionId || x.id) === item.dlId) || null;
+    entry = list.find(x => (x.versionId || x.id) === item.versionId) || null;
   } catch (e) { /* optional */ }
-  try { meta = await cmpTcJson(`/files/${encodeURIComponent(item.dlId)}`); } catch (e) { /* optional */ }
+  try { meta = await cmpTcJson(`/files/${encodeURIComponent(item.versionId)}`); } catch (e) { /* optional */ }
   expected = +(entry?.size) || null;
 
   const ids = [];
-  const addId = (src, id) => { if (id && id !== item.dlId && !ids.some(x => x[1] === id)) ids.push([src, id]); };
-  addId('versionsliste.id', entry?.id);
+  const addId = (src, id) => { if (id && !ids.some(x => x[1] === id)) ids.push([src, id]); };
   addId('tabelle.id', item.fileId);
+  addId('versionsliste.id', entry?.id);
   addId('meta.parentId', meta?.parentType === 'FILE' ? meta.parentId : null);
   addId('meta.id', meta?.id);
   addId('meta.fileId', meta?.fileId);
@@ -267,8 +272,8 @@ async function cmpDownloadVerified(item, onProgress) {
   // 2) Neueste Version als Referenz (meist ohnehin als B geladen → aus dem Cache)
   let latest = null;
   try {
-    latest = await cmpFetchPdf({ key: 'v:' + item.latestId, dlId: item.latestId, ver: false,
-                                 fileId: item.latestId, latestId: item.latestId, label: 'neueste' });
+    latest = await cmpFetchPdf({ key: 'v:' + item.latestId, dlId: item.fileId, ver: false, fileId: item.fileId,
+                                 versionId: item.latestId, latestId: item.latestId, label: 'neueste' });
   } catch (e) { /* ohne Referenz weiter */ }
 
   // 3) Wege probieren
@@ -294,10 +299,11 @@ async function cmpDownloadVerified(item, onProgress) {
     }
   }
   console.group(`[S+L Vergleich] ${item.label}: keine ältere Version gefunden – bitte diese Ausgabe an Claude schicken`);
-  console.log('versionId:', item.dlId, '| Tabellen-ID:', item.fileId);
+  console.log('versionId:', item.versionId, '| Datei-ID:', item.fileId, '| aktuelle Version:', item.latestId);
   console.log('Versionslisten-Eintrag:', entry ? JSON.stringify(entry).slice(0, 600) : '–');
   console.log('Metadaten /files/{versionId}:', meta ? JSON.stringify(meta).slice(0, 600) : '–');
   console.table(log);
+  console.log('Versuche (zum Kopieren):', JSON.stringify(log));
   console.groupEnd();
   throw new Error('Die ältere Version konnte über keinen bekannten Weg geladen werden.\n'
     + 'Alle Versuche lieferten die neueste Version oder einen Fehler.\nDetails in der Konsole (F12).');
