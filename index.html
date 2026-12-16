@@ -1774,12 +1774,6 @@ async function fetchFileBlobViaProxy(versionId, token, persistentId) {
     : `/core-fs/${versionId}/downloadurl`;
   console.log('[S+L Explorer] fetchFileBlobViaProxy → path:', path,
     '| persistentId:', persistentId, '| versionId:', versionId);
-  if (persistentId) {
-    try {
-      const pr = await fetch(`${DL_PROXY_URL}${path}?base=${DL_TC_BASE}&probe=1`, { headers: { Authorization: `Bearer ${token}` } });
-      console.log('[S+L Explorer] PROBE', versionId, JSON.stringify(await pr.json(), null, 1));
-    } catch (e) { console.log('[S+L Explorer] PROBE-Fehler', e); }
-  }
   const res = await fetch(`${DL_PROXY_URL}${path}?base=${DL_TC_BASE}`, {
     headers: { Authorization: `Bearer ${token}` }
   });
@@ -1791,6 +1785,7 @@ async function fetchFileBlobViaProxy(versionId, token, persistentId) {
   const data = await res.json();
   console.log('[S+L Explorer] fetchFileBlobViaProxy → response:', JSON.stringify(data).substring(0, 300));
   if (!data.url) throw new Error('Keine Download-URL erhalten');
+  if (data.versionId && data.versionId !== versionId) console.warn('[S+L Explorer] Achtung: angefragte Version', versionId, '≠ gelieferte Version', data.versionId);
   const fileRes = await fetch(data.url);
   if (!fileRes.ok) throw new Error(`Download HTTP ${fileRes.status}`);
   return fileRes.blob();
@@ -3409,7 +3404,7 @@ async function openFolderInTrimble(folderId, pathArr) {
       || projectInfo?.rootFolderId
       || projectInfo?.root?.id
       || null;
-    console.log('[S+L Explorer] v102 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
+    console.log('[S+L Explorer] v103 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
 
     // Request access token
     setLoadingMsg('Anfrage für Zugriffstoken…');
