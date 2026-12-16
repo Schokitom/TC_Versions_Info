@@ -1,12 +1,12 @@
 /* ==========================================================================
- * S+L Explorer · PDF-Vergleich (pdf-vergleich-v4.js)
+ * S+L Explorer · PDF-Vergleich (pdf-vergleich-v5.js)
  * --------------------------------------------------------------------------
  * Eigenständiges Modul – hängt sich selbst in die index.html ein:
  *   · Vergleichs-Button in Dateitabelle + Versions-Modal (nur PDFs)
  *   · "Vergleich starten ▶" in der Toolbar
  *   · Vollbild-Overlay: Überlagerung / Schieberegler / Nebeneinander
  *   · Änderungsbericht auf Basis einer Pixel-Differenz (20×20-Raster)
- * Einbinden: <script src="pdf-vergleich-v4.js"></script> nach den anderen Modulen.
+ * Einbinden: <script src="pdf-vergleich-v5.js"></script> nach den anderen Modulen.
  * Nutzt aus der index.html: allFiles, searchResultFiles, accessToken,
  *   DL_PROXY_URL, DL_TC_BASE, #tableBody, #modalBody, .toolbar
  * PDF.js wird bei Bedarf von cdnjs nachgeladen, falls nicht vorhanden.
@@ -15,6 +15,7 @@
  * v3: Versions-Download unabhängig von persistenter ID; Prüfung gegen neueste Version.
  * v4: IDs korrigiert – f.id = feste Datei-ID, f.versionId = aktuelle Version.
  *     Ältere Version: TC files/fs/{Datei-ID}/downloadurl?versionId=…
+ * v5: Zoom und Bildausschnitt bleiben beim Wechsel des Modus erhalten.
  * ========================================================================== */
 
 // ---------- State ----------
@@ -683,8 +684,27 @@ function cmpLocLabel(fx, fy) {
 }
 
 // ---------- Darstellung ----------
+// Mittelpunkt des sichtbaren Ausschnitts in Seitenkoordinaten (Analyse-px)
+function cmpViewCenter() {
+  const p = cmpScrollers()[0], st = p?.querySelector('.cmp-stage');
+  if (!st || !p.clientWidth) return null;
+  return [(p.scrollLeft + p.clientWidth / 2 - st.offsetLeft) / cmp.zoom,
+          (p.scrollTop + p.clientHeight / 2 - st.offsetTop) / cmp.zoom];
+}
+function cmpScrollToCenter(c) {
+  if (!c) return;
+  cmp.syncHold = Date.now() + 200;                     // Scroll-Sync nicht dazwischenfunken lassen
+  cmpScrollers().forEach(p => {
+    const st = p.querySelector('.cmp-stage');
+    p.scrollLeft = st.offsetLeft + c[0] * cmp.zoom - p.clientWidth / 2;
+    p.scrollTop  = st.offsetTop  + c[1] * cmp.zoom - p.clientHeight / 2;
+  });
+}
+
 function cmpSetMode(mode) {
   if (!cmp) return;
+  // Ausschnitt der bisherigen Ansicht merken, bevor deren Fenster ausgeblendet wird
+  const center = cmp.cur && !cmp.fit && mode !== cmp.mode ? cmpViewCenter() : null;
   cmp.mode = mode;
   document.querySelectorAll('#cmpOverlay .cmp-tab').forEach(t => {
     t.classList.toggle('active', t.dataset.mode === mode);
@@ -695,7 +715,16 @@ function cmpSetMode(mode) {
   if (!cmp.cur) return;
   cmpMount();
   cmpPaint();
-  if (cmp.fit) cmpFit(); else cmpSetZoom(cmp.zoom, false);
+  if (cmp.fit) { cmpFit(); return; }
+  cmpSetZoom(cmp.zoom, false);
+  cmpScrollToCenter(center);                           // gleiche Stelle im neuen Modus
+  if (mode === 'slider' && center) {                   // Teiler außerhalb des Ausschnitts → in die Mitte holen
+    const p = $cmp('cmpPane_slider'), st = $cmp('cmpSliderStage');
+    const x = cmp.split * cmp.cur.W * cmp.zoom + st.offsetLeft;
+    if (x < p.scrollLeft || x > p.scrollLeft + p.clientWidth) cmp.split = Math.max(0, Math.min(1, center[0] / cmp.cur.W));
+    cmpApplySplit();
+  }
+  cmpSharpSoon();
 }
 
 // Gecachte Seiten-Canvases in den aktiven Modus einhängen (kein Kopieren nötig)
