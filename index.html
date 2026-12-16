@@ -1761,15 +1761,19 @@ const DL_PROXY_URL = 'https://slproxy.schoknechtthomas.workers.dev';
 const DL_TC_BASE   = 'https://app21.connect.trimble.com';
 
 /** Holt eine Datei über den Proxy-Worker und gibt sie als Blob zurück.
- *  versionId:   die versionsspezifische ID dieser Version
- *  token:       Bearer-Token
- *  persistentId: (optional) die persistente fileId — wenn angegeben UND verschieden von versionId,
- *               wird der Versions-Endpunkt /core-fs/{persistentId}/versions/{versionId}/downloadurl
- *               verwendet, der die exakte Version adressiert. */
+ *  versionId:    die versionsspezifische ID dieser Version
+ *  token:        Bearer-Token
+ *  persistentId: die persistente fileId (f.id) — wird immer übergeben.
+ *                Worker v7 nutzt /files/{persistentId}/versions/{versionId}/downloadurl
+ *                um die exakte Version zu adressieren (nicht immer die neueste). */
 async function fetchFileBlobViaProxy(versionId, token, persistentId) {
-  // Direkter Pfad — der Worker unterstützt nur /core-fs/{id}/downloadurl
-  const path = `/core-fs/${versionId}/downloadurl`;
-  console.log('[S+L Explorer] fetchFileBlobViaProxy → path:', path);
+  // Versions-Endpunkt: adressiert immer die exakte Version
+  // Worker v7 unterstützt: /core-fs/{persistentId}/versions/{versionId}/downloadurl
+  const path = persistentId
+    ? `/core-fs/${persistentId}/versions/${versionId}/downloadurl`
+    : `/core-fs/${versionId}/downloadurl`;
+  console.log('[S+L Explorer] fetchFileBlobViaProxy → path:', path,
+    '| persistentId:', persistentId, '| versionId:', versionId);
   const res = await fetch(`${DL_PROXY_URL}${path}?base=${DL_TC_BASE}`, {
     headers: { Authorization: `Bearer ${token}` }
   });
@@ -3395,7 +3399,7 @@ async function openFolderInTrimble(folderId, pathArr) {
       || projectInfo?.rootFolderId
       || projectInfo?.root?.id
       || null;
-    console.log('[S+L Explorer] v99 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
+    console.log('[S+L Explorer] v100 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
 
     // Request access token
     setLoadingMsg('Anfrage für Zugriffstoken…');
