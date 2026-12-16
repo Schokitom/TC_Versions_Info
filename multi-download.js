@@ -1,10 +1,16 @@
 /* ============================================================
- *  S+L Explorer — Multi-Download (ZIP)  v1.6
+ *  S+L Explorer — Multi-Download (ZIP)  v1.7
  *  <script src="multi-download.js"></script>
  *  Abhängigkeit: JSZip (wird automatisch geladen)
  *
  *  Bridge v2: Statt allFiles zu cachen wird eine Getter-
  *  Funktion injiziert die allFiles LIVE liest.
+ *
+ *  v1.7: fetchFileBlob nutzt Worker v7 Versions-Endpunkt
+ *        /core-fs/{persistentId}/versions/{versionId}/downloadurl
+ *        → lädt immer die korrekte (ausgewählte) Version,
+ *          nicht zwingend die neueste.
+ *        Bridge gibt jetzt auch persistentId (f.id) zurück.
  * ============================================================ */
 (function () {
   'use strict';
@@ -23,6 +29,10 @@
   //  allFiles wird erst nach dem API-Call befüllt, daher
   //  dürfen wir die Referenz nicht cachen sondern müssen
   //  bei jedem Aufruf live lesen.
+  //
+  //  v1.7: _mdGetFileInfo gibt jetzt auch persistentId zurück.
+  //  Bei Trimble ist f.id die persistente fileId (gleich über
+  //  alle Versionen), f.versionId die versionsspezifische ID.
   // ══════════════════════════════════════════════════════════
 
   function installBridge() {
@@ -35,8 +45,16 @@
       '    if (typeof allFiles === "undefined" || !allFiles || idx < 0 || idx >= allFiles.length) return null;',
       '    var f = allFiles[idx];',
       '    if (!f) return null;',
-      '    var fid = (typeof getFileId === "function") ? getFileId(f) : (f.versionId || f.id);',
-      '    return { fileId: fid, name: f.name || "unbenannt" };',
+      '    // versionId: versionsspezifische ID dieser Version',
+      '    var versionId = f.versionId || f.id;',
+      '    // persistentId: persistente fileId (gleich über alle Versionen)',
+      '    // Bei Trimble ist f.id die persistente fileId.',
+      '    var persistentId = f.id || null;',
+      '    return {',
+      '      fileId:      versionId,',
+      '      persistentId: persistentId,',
+      '      name:        f.name || "unbenannt"',
+      '    };',
       '  };',
       '  // Live-Getter: aktuelle Anzahl',
       '  window._mdGetFileCount = function() {',
@@ -46,7 +64,7 @@
       '  window._mdGetToken = function() {',
       '    return (typeof accessToken !== "undefined") ? accessToken : null;',
       '  };',
-      '  console.log("[multi-download] Bridge v2 installiert (Live-Getter)");',
+      '  console.log("[multi-download] Bridge v2 installiert (Live-Getter, v1.7 mit persistentId)");',
       '})();'
     ].join('\n');
     document.body.appendChild(script);
@@ -311,7 +329,7 @@
     isDownloading = true;
     document.getElementById('md-btn-dl').disabled = true;
     console.log('[multi-download] Start:', files.length, 'Dateien',
-      files.map(function(f) { return f.name + ' (' + f.fileId + ')'; }));
+      files.map(function(f) { return f.name + ' (versionId=' + f.fileId + ', persistentId=' + f.persistentId + ')'; }));
     ensureJSZip(function () { downloadFilesAsZip(files); });
   }
 
@@ -325,7 +343,9 @@
     var chain = Promise.resolve();
     files.forEach(function (entry, i) {
       chain = chain.then(function () {
-        var fileId = entry.fileId, name = entry.name || ('datei_' + i);
+        var versionId   = entry.fileId;
+        var persistentId = entry.persistentId || null;
+        var name = entry.name || ('datei_' + i);
         var safeName = name;
         if (usedNames[safeName]) {
           var dot = safeName.lastIndexOf('.'), base = dot > 0 ? safeName.substring(0, dot) : safeName;
@@ -335,7 +355,7 @@
         }
         usedNames[safeName] = true;
         showProgress('Lade: ' + name, (done / total) * 100, (done + 1) + ' / ' + total);
-        return fetchFileBlob(fileId, token).then(function (blob) {
+        return fetchFileBlob(versionId, persistentId, token).then(function (blob) {
           zip.file(safeName, blob); done++;
           showProgress('Geladen: ' + name, (done / total) * 100, done + ' / ' + total);
         }).catch(function (err) {
@@ -360,8 +380,20 @@
     }).catch(function (err) { finishDownload(false, 'ZIP-Fehler: ' + (err.message || err)); });
   }
 
-  function fetchFileBlob(fileId, token) {
-    return fetch(PROXY_URL + '/core-fs/' + fileId + '/downloadurl?base=' + TC_BASE, {
+  /** Holt eine Datei als Blob über den Proxy-Worker.
+   *  versionId:    versionsspezifische ID
+   *  persistentId: persistente fileId (f.id) — für Versions-Endpunkt
+   *  token:        Bearer-Token
+   *
+   *  Worker v7: /core-fs/{persistentId}/versions/{versionId}/downloadurl
+   *  → adressiert immer die exakte Version, nicht die neueste. */
+  function fetchFileBlob(versionId, persistentId, token) {
+    var path = persistentId
+      ? '/core-fs/' + persistentId + '/versions/' + versionId + '/downloadurl'
+      : '/core-fs/' + versionId + '/downloadurl';
+    console.log('[multi-download] fetchFileBlob → path:', path,
+      '| persistentId:', persistentId, '| versionId:', versionId);
+    return fetch(PROXY_URL + path + '?base=' + TC_BASE, {
       headers: { 'Authorization': 'Bearer ' + token }
     }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -420,7 +452,7 @@
         setTimeout(patchTable, 40);
       }).observe(tbody, { childList: true });
     }
-    console.log('[multi-download] Modul v1.6 geladen');
+    console.log('[multi-download] Modul v1.7 geladen');
   }
 
   if (document.readyState === 'loading')
