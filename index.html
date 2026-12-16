@@ -1777,7 +1777,11 @@ async function fetchFileBlobViaProxy(versionId, token, persistentId) {
   const res = await fetch(`${DL_PROXY_URL}${path}?base=${DL_TC_BASE}`, {
     headers: { Authorization: `Bearer ${token}` }
   });
-  if (!res.ok) throw new Error(`Proxy HTTP ${res.status}`);
+  if (!res.ok) {
+    let body = ''; try { body = (await res.text()).substring(0, 600); } catch (e) {}
+    console.error('[S+L Explorer] Proxy-Fehler Body:', body);
+    throw new Error(`Proxy HTTP ${res.status}`);
+  }
   const data = await res.json();
   console.log('[S+L Explorer] fetchFileBlobViaProxy → response:', JSON.stringify(data).substring(0, 300));
   if (!data.url) throw new Error('Keine Download-URL erhalten');
@@ -3399,7 +3403,7 @@ async function openFolderInTrimble(folderId, pathArr) {
       || projectInfo?.rootFolderId
       || projectInfo?.root?.id
       || null;
-    console.log('[S+L Explorer] v100 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
+    console.log('[S+L Explorer] v101 – projectId:', projectId, '| rootFolderId from WS-API:', rootFolderId);
 
     // Request access token
     setLoadingMsg('Anfrage für Zugriffstoken…');
